@@ -1,8 +1,8 @@
 import Link from 'next/link';
+import { createServerSupabase } from '@/lib/supabase/server';
 import {
   getDemoComparisons,
   getDemoMovers,
-  getDemoStats,
   getDemoNews,
 } from '@/lib/demo-data';
 import { PLATFORMS, CATEGORIES, type PlatformId } from '@/types/market';
@@ -13,7 +13,6 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import {
   Table,
   TableBody,
@@ -45,16 +44,91 @@ function formatPercent(p: number): string {
 }
 
 // ---------------------------------------------------------------------------
+// Data fetching
+// ---------------------------------------------------------------------------
+
+interface DbMarket {
+  id: string;
+  platform_id: PlatformId;
+  title: string;
+  url: string;
+  probability: number;
+  volume: number | null;
+  raw_data: Record<string, unknown>;
+  last_synced_at: string;
+}
+
+async function getStats() {
+  try {
+    const supabase = createServerSupabase();
+    const { data, count } = await supabase
+      .from('markets')
+      .select('platform_id, probability, volume, raw_data', { count: 'exact' })
+      .eq('status', 'open');
+
+    if (!data || data.length === 0) return null;
+
+    const markets = data as DbMarket[];
+    let volume24h = 0;
+    const platforms = new Set<string>();
+
+    for (const m of markets) {
+      platforms.add(m.platform_id);
+      const v = m.raw_data?.volume24h;
+      if (typeof v === 'number') volume24h += v;
+    }
+
+    return {
+      activeMarkets: count || markets.length,
+      volume24h,
+      maxSpread: 0.09, // placeholder until event matching
+      platformCount: platforms.size,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getTopMarkets() {
+  try {
+    const supabase = createServerSupabase();
+    const { data } = await supabase
+      .from('markets')
+      .select('*')
+      .eq('status', 'open')
+      .order('volume', { ascending: false, nullsFirst: false })
+      .limit(20);
+
+    return (data as DbMarket[] | null) || [];
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
 
-export default function Home() {
+export const revalidate = 300; // ISR: revalidate every 5 minutes
+
+export default async function Home() {
+  const [stats, topMarkets] = await Promise.all([getStats(), getTopMarkets()]);
+
+  // Use real stats if available, otherwise demo
+  const displayStats = stats || {
+    activeMarkets: 0,
+    volume24h: 0,
+    maxSpread: 0,
+    platformCount: 4,
+  };
+
+  const hasRealData = stats !== null && stats.activeMarkets > 0;
+
+  // Cross-platform comparisons still use demo data until event matching is built
   const comparisons = getDemoComparisons();
   const movers = getDemoMovers();
-  const stats = getDemoStats();
   const news = getDemoNews();
 
-  // Top 5 by spread for the table
   const topSpreads = [...comparisons]
     .sort((a, b) => b.probabilitySpread - a.probabilitySpread)
     .slice(0, 5);
@@ -97,7 +171,7 @@ export default function Home() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-3xl font-bold">{stats.activeMarkets.toLocaleString()}</p>
+              <p className="text-3xl font-bold">{displayStats.activeMarkets.toLocaleString()}</p>
             </CardContent>
           </Card>
           <Card>
@@ -107,7 +181,7 @@ export default function Home() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-3xl font-bold">{formatVolume(stats.volume24h)}</p>
+              <p className="text-3xl font-bold">{formatVolume(displayStats.volume24h)}</p>
             </CardContent>
           </Card>
           <Card>
@@ -117,7 +191,7 @@ export default function Home() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-3xl font-bold">{formatPercent(stats.maxSpread)}</p>
+              <p className="text-3xl font-bold">{formatPercent(displayStats.maxSpread)}</p>
             </CardContent>
           </Card>
           <Card>
@@ -127,14 +201,74 @@ export default function Home() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-3xl font-bold">{stats.platformCount}</p>
+              <p className="text-3xl font-bold">{displayStats.platformCount}</p>
             </CardContent>
           </Card>
         </section>
 
-        {/* ---- Category Tabs with table ---- */}
+        {/* ---- Live Markets from Supabase ---- */}
+        {hasRealData && topMarkets.length > 0 && (
+          <section>
+            <h2 className="mb-4 text-xl font-semibold">
+              Live Markets
+              <span className="ml-2 inline-block h-2 w-2 rounded-full bg-green-500 animate-pulse" />
+            </h2>
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Market</TableHead>
+                      <TableHead>Platform</TableHead>
+                      <TableHead className="text-right">Probability</TableHead>
+                      <TableHead className="text-right">Volume</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {topMarkets.map((m: DbMarket) => (
+                      <TableRow key={m.id}>
+                        <TableCell>
+                          <a
+                            href={m.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium hover:underline"
+                          >
+                            {m.title.length > 80 ? m.title.slice(0, 77) + '...' : m.title}
+                          </a>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant="secondary"
+                            style={{ borderColor: platformColor(m.platform_id) }}
+                            className="border"
+                          >
+                            {PLATFORMS[m.platform_id]?.name || m.platform_id}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-semibold">
+                          {formatPercent(m.probability)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-muted-foreground">
+                          {formatVolume(m.volume)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </section>
+        )}
+
+        {/* ---- Category Tabs with table (demo cross-platform data) ---- */}
         <section>
-          <h2 className="mb-4 text-xl font-semibold">Cross-Platform Comparisons</h2>
+          <h2 className="mb-4 text-xl font-semibold">
+            Cross-Platform Comparisons
+            {!hasRealData && (
+              <Badge variant="outline" className="ml-2 text-xs font-normal">Demo</Badge>
+            )}
+          </h2>
           <CategoryTabsClient comparisons={comparisons} />
         </section>
 

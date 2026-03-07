@@ -4,7 +4,7 @@ import {
 } from '@/lib/normalizers/market-normalizer';
 
 const KALSHI_API_URL =
-  'https://trading-api.kalshi.com/trade-api/v2/markets?limit=100&status=open';
+  'https://api.elections.kalshi.com/trade-api/v2/markets?limit=100&status=open';
 
 export async function fetchKalshiMarkets(): Promise<NormalizedMarket[]> {
   try {

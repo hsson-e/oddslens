@@ -4,7 +4,7 @@ import {
 } from '@/lib/normalizers/market-normalizer';
 
 const MANIFOLD_API_URL =
-  'https://api.manifold.markets/v0/markets?limit=100&sort=last-updated-time&order=desc';
+  'https://api.manifold.markets/v0/markets?limit=100&sort=updated-time&order=desc';
 
 export async function fetchManifoldMarkets(): Promise<NormalizedMarket[]> {
   try {
